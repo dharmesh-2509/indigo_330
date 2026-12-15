@@ -1,0 +1,7 @@
+/* --------------------------  Hard Changes  -------------------------------- */
+
+old code + new code mix => application/libraries/App_Email.php
+change in send() function and in send_queue() function.
+
+application\libraries\mails\App_mail_template.php => 
+change in send() function for change reply to email for depend on department smtp email
