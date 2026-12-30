@@ -323,9 +323,10 @@ class Custom_tickets_model extends App_Model
 
     public function get_services_with_department($id = '')
     {
-        $this->db->select('services.*, departments.name as department_name');
-        $this->db->join(db_prefix() . 'departments', 'departments.departmentid = services.department_id', 'left');
-        $this->db->order_by('services.name', 'asc');
+        // department_id is a comma separated list, so collect every matching department
+        $this->db->select(db_prefix() . 'services.*');
+        $this->db->select('(SELECT GROUP_CONCAT(d.name ORDER BY d.departmentid SEPARATOR ", ") FROM ' . db_prefix() . 'departments d WHERE FIND_IN_SET(d.departmentid, ' . db_prefix() . 'services.department_id)) as department_name', false);
+        $this->db->order_by('name', 'asc');
         $services = $this->db->get(db_prefix() . 'services')->result_array();
         if (!empty($services)) {
             return $services;

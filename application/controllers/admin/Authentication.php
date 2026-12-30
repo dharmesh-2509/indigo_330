@@ -106,7 +106,7 @@ class Authentication extends App_Controller
                 $code  = $this->input->post('code');
                 $code  = trim($code);
                 $email = $this->session->userdata('_two_factor_auth_staff_email');
-                if ($this->Authentication_model->is_two_factor_code_valid($code, $email) && $type = 'email') {
+                if ($type === 'email' && $this->Authentication_model->is_two_factor_code_valid($code, $email)) {
                     $this->session->unset_userdata('_two_factor_auth_staff_email');
 
                     $user = $this->Authentication_model->get_user_by_two_factor_auth_code($code);
@@ -120,7 +120,7 @@ class Authentication extends App_Controller
 
                     hooks()->do_action('after_staff_login');
                     redirect(admin_url());
-                } elseif ($this->Authentication_model->is_google_two_factor_code_valid($code) && $type = 'app') {
+                } elseif ($type === 'app' && $this->Authentication_model->is_google_two_factor_code_valid($code)) {
                     $user = get_staff($this->session->userdata('tfa_staffid'));
                     $this->Authentication_model->two_factor_auth_login($user);
                     $this->session->unset_userdata('_two_factor_auth_established');

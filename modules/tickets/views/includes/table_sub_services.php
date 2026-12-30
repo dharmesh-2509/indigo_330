@@ -1,10 +1,15 @@
 <?php defined('BASEPATH') or exit('No direct script access allowed');
 
+// services.department_id is a comma separated list, so collect every matching department
+$departmentNames = '(SELECT GROUP_CONCAT(' . db_prefix() . 'departments.name ORDER BY ' . db_prefix() . 'departments.departmentid SEPARATOR ", ")'
+    . ' FROM ' . db_prefix() . 'departments'
+    . ' WHERE FIND_IN_SET(' . db_prefix() . 'departments.departmentid, ' . db_prefix() . 'services.department_id))';
+
 $aColumns = [
     db_prefix() . 'sub_services.id as id',
     db_prefix() . 'sub_services.name as sub_service_name',
     db_prefix() . 'services.name as service_name',
-    db_prefix() . 'departments.name as department_name',
+    $departmentNames . ' as department_name',
 ];
 
 $sIndexColumn = 'id';
@@ -13,7 +18,6 @@ $sTable = db_prefix() . 'sub_services';
 
 $join = [
     'LEFT JOIN ' . db_prefix() . 'services ON ' . db_prefix() . 'services.serviceid = ' . db_prefix() . 'sub_services.service_id',
-    'LEFT JOIN ' . db_prefix() . 'departments ON ' . db_prefix() . 'departments.departmentid = ' . db_prefix() . 'services.department_id',
 ];
 
 $where = [];

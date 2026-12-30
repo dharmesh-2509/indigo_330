@@ -169,4 +169,249 @@ class Script extends App_Controller
             }
         }
     }
+
+    /**
+     * Imports services and sub services from "nucleus services.xlsx" in the tickets module.
+     * Preview: tickets/script/import_services
+     * Save:    tickets/script/import_services?commit=1
+     * Safe to run again: existing services and sub services are reused.
+     */
+    public function import_services()
+    {
+        if (!is_admin()) {
+            show_404();
+        }
+
+        require module_dir_path(TICKETS_MODULE_NAME) . 'vendor/autoload.php';
+
+        $reader = new \PhpOffice\PhpSpreadsheet\Reader\Xlsx();
+        $reader->setReadDataOnly(true);
+        $rows = $reader->load(module_dir_path(TICKETS_MODULE_NAME) . 'nucleus services.xlsx')
+            ->getActiveSheet()
+            ->toArray();
+        array_shift($rows); // header row
+
+        // Names are compared ignoring case and repeated spaces
+        $clean = function ($value) {
+            return trim(preg_replace('/\s+/u', ' ', (string) $value));
+        };
+        $key = function ($value) use ($clean) {
+            return mb_strtolower($clean($value));
+        };
+
+        $departments      = [];
+        $department_names = [];
+        foreach ($this->db->get(db_prefix() . 'departments')->result_array() as $department) {
+            $departments[$key($department['name'])]             = $department['departmentid'];
+            $department_names[$department['departmentid']]      = $department['name'];
+        }
+
+        // Collapse the repeated rows into unique services, departments and sub services
+        $services            = [];
+        $missing_departments = [];
+        foreach ($rows as $row) {
+            list($name, $parent, $department, $active) = array_map($clean, array_pad($row, 4, ''));
+            if ($name === '' || $key($active) !== 'yes') {
+                continue;
+            }
+
+            $is_service   = $key($parent) === 'parent category';
+            $service_name = $is_service ? $name : $parent;
+            $service_key  = $key($service_name);
+
+            if (!isset($services[$service_key])) {
+                $services[$service_key] = ['name' => $service_name, 'departments' => [], 'sub_services' => []];
+            }
+
+            if (isset($departments[$key($department)])) {
+                $department_id = $departments[$key($department)];
+
+                $services[$service_key]['departments'][$department_id] = $department_id;
+            } else {
+                $missing_departments[$key($department)] = $department;
+            }
+
+            if (!$is_service) {
+                $services[$service_key]['sub_services'][$key($name)] = $name;
+            }
+        }
+
+        if (!empty($missing_departments)) {
+            echo 'Nothing was saved. Create these departments first:<br>' . implode('<br>', array_map('html_escape', $missing_departments));
+
+            return;
+        }
+
+        $existing_services = [];
+        foreach ($this->db->get(db_prefix() . 'services')->result_array() as $service) {
+            $existing_services[$key($service['name'])] = $service;
+        }
+
+        $existing_sub_services = [];
+        foreach ($this->db->get(db_prefix() . 'sub_services')->result_array() as $sub_service) {
+            $existing_sub_services[$sub_service['service_id']][$key($sub_service['name'])] = true;
+        }
+
+        $commit           = $this->input->get('commit') === '1';
+        $new_services     = 0;
+        $updated_services = 0;
+        $new_sub_services = 0;
+        $report           = '';
+
+        ksort($services);
+        foreach ($services as $service_key => $service) {
+            $existing       = isset($existing_services[$service_key]) ? $existing_services[$service_key] : null;
+            $current_ids    = $existing ? array_filter(explode(',', (string) $existing['department_id'])) : [];
+            $department_ids = array_unique(array_merge($current_ids, $service['departments']));
+            $service_id     = $existing ? $existing['serviceid'] : null;
+            $status         = 'exists';
+
+            if (!$existing) {
+                $status = 'new';
+                $new_services++;
+                if ($commit) {
+                    $this->db->insert(db_prefix() . 'services', [
+                        'name'          => $service['name'],
+                        'department_id' => implode(',', $department_ids),
+                    ]);
+                    $service_id = $this->db->insert_id();
+                }
+            } elseif (count($department_ids) > count($current_ids)) {
+                $status = 'departments added';
+                $updated_services++;
+                if ($commit) {
+                    $this->db->where('serviceid', $service_id);
+                    $this->db->update(db_prefix() . 'services', ['department_id' => implode(',', $department_ids)]);
+                }
+            }
+
+            $names = array_intersect_key($department_names, array_flip($department_ids));
+            $report .= "\n" . $service['name'] . ' [' . $status . '] - ' . implode(', ', $names) . "\n";
+
+            foreach ($service['sub_services'] as $sub_key => $sub_name) {
+                $exists = isset($existing_sub_services[$service_id][$sub_key]);
+                if (!$exists) {
+                    $new_sub_services++;
+                    if ($commit) {
+                        $this->db->insert(db_prefix() . 'sub_services', [
+                            'service_id' => $service_id,
+                            'name'       => $sub_name,
+                        ]);
+                    }
+                }
+                $report .= '    ' . $sub_name . ($exists ? ' [exists]' : ' [new]') . "\n";
+            }
+        }
+
+        echo $commit ? '<h3>Saved</h3>' : '<h3>Preview only, nothing saved. Add ?commit=1 to save.</h3>';
+        echo 'New services: ' . $new_services . '<br>';
+        echo 'Services given more departments: ' . $updated_services . '<br>';
+        echo 'New sub services: ' . $new_sub_services . '<br>';
+        echo '<pre>' . html_escape($report) . '</pre>';
+    }
+
+    /**
+     * Imports customers from "Customers.xlsx" in the tickets module into the
+     * "Local Authority" group. Companies that already exist are ignored.
+     * Preview: tickets/script/import_customers
+     * Save:    tickets/script/import_customers?commit=1
+     */
+    public function import_customers()
+    {
+        if (!is_admin()) {
+            show_404();
+        }
+
+        $this->db->where('name', 'Local Authority');
+        $group = $this->db->get(db_prefix() . 'customers_groups')->row_array();
+        if (empty($group)) {
+            echo 'Nothing was saved. Create the "Local Authority" customer group first.';
+
+            return;
+        }
+
+        require module_dir_path(TICKETS_MODULE_NAME) . 'vendor/autoload.php';
+
+        $reader = new \PhpOffice\PhpSpreadsheet\Reader\Xlsx();
+        $reader->setReadDataOnly(true);
+        $rows = $reader->load(module_dir_path(TICKETS_MODULE_NAME) . 'Customers.xlsx')
+            ->getActiveSheet()
+            ->toArray();
+        $rows = array_slice($rows, 2); // title row and header row
+
+        // Company names are compared ignoring case and repeated spaces
+        $clean = function ($value) {
+            return trim(preg_replace('/\s+/u', ' ', (string) $value));
+        };
+        $key = function ($value) use ($clean) {
+            return mb_strtolower($clean(html_entity_decode((string) $value, ENT_QUOTES, 'UTF-8')));
+        };
+
+        $known = [];
+        foreach ($this->db->select('company')->get(db_prefix() . 'clients')->result_array() as $client) {
+            $known[$key($client['company'])] = true;
+        }
+
+        $this->load->model('clients_model');
+
+        $commit  = $this->input->get('commit') === '1';
+        $created = 0;
+        $ignored = 0;
+        $report  = '';
+
+        foreach ($rows as $row) {
+            $row     = array_map($clean, array_pad($row, 8, ''));
+            $company = $row[1];
+            if ($company === '') {
+                continue;
+            }
+
+            // Also covers a company that is repeated within the file
+            if (isset($known[$key($company)])) {
+                $ignored++;
+                $report .= '[ignored] ' . $company . "\n";
+
+                continue;
+            }
+
+            if ($commit) {
+                $client_id = $this->clients_model->add([
+                    'company'   => $company,
+                    'active'    => strtolower($row[6]) === 'yes' ? 1 : 0,
+                    'groups_in' => [$group['id']],
+                ]);
+                if (!$client_id) {
+                    $report .= '[failed] ' . $company . "\n";
+
+                    continue;
+                }
+            }
+
+            $known[$key($company)] = true;
+            $created++;
+            $report .= '[new] ' . $company . "\n";
+        }
+
+        echo $commit ? '<h3>Saved</h3>' : '<h3>Preview only, nothing saved. Add ?commit=1 to save.</h3>';
+        echo 'New customers: ' . $created . '<br>';
+        echo 'Ignored (already exists): ' . $ignored . '<br>';
+        echo '<pre>' . html_escape($report) . '</pre>';
+    }
+
+    public function replace_knowledge_bases()
+    {
+        // Bulk update of article content, so only admins may run it
+        if (!is_admin()) {
+            show_404();
+        }
+
+        $old_url = $this->db->escape('https://nucleus-ems.com/');
+        $new_url = $this->db->escape('https://indigo.nucleus-ems.com/');
+
+        $this->db->set('description', 'REPLACE(description, ' . $old_url . ', ' . $new_url . ')', false);
+        $this->db->where('INSTR(description, ' . $old_url . ') >', 0, false);
+        $this->db->update(db_prefix() . 'knowledge_base');
+
+        echo $this->db->affected_rows() . ' knowledge base article(s) updated.';
+    }
 }
